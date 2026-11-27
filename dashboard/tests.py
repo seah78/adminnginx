@@ -13,7 +13,7 @@ from .generator import (
     run_application_compose,
     verify_application_container,
 )
-from .provisioner import provision_site_live
+from .provisioner import _provision_site_live as provision_site_live
 from .version import get_version_info
 
 
@@ -39,13 +39,26 @@ class MediaGenerationTests(SimpleTestCase):
         content = generate_nginx_vhost(self.data)
 
         self.assertIn("location /media/", content)
-        self.assertIn("alias /srv/webapps-media/;", content)
+        self.assertIn("alias /srv/webapps-media/example/;", content)
 
     def test_https_vhost_serves_media_from_shared_volume(self):
         content = generate_nginx_https_vhost(self.data)
 
         self.assertIn("location /media/", content)
-        self.assertIn("alias /srv/webapps-media/;", content)
+        self.assertIn("alias /srv/webapps-media/example/;", content)
+
+    def test_each_project_has_its_own_media_alias(self):
+        for name in ("cvportfolio", "star-seah-tizen"):
+            data = {**self.data, "project_name": name}
+            for generate in (generate_nginx_vhost, generate_nginx_https_vhost):
+                content = generate(data)
+                self.assertIn(f"alias /srv/webapps-media/{name}/;", content)
+                self.assertNotIn("alias /srv/webapps-media/;", content)
+
+    def test_media_rejects_path_traversal_and_config_injection(self):
+        for name in ("", "..", "../other", "/other", "name;", "name\n}"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                generate_nginx_https_vhost({**self.data, "project_name": name})
 
     def test_media_can_be_disabled(self):
         self.data["enable_media"] = False

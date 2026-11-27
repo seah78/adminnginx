@@ -196,19 +196,24 @@ docker exec -it adminnginx python manage.py createsuperuser
 Lors de l'ajout d'un domaine, `adminnginx` effectue désormais les contrôles
 suivants avant de créer le vhost Nginx :
 
-1. création du dossier `/opt/<projet>` et du fichier
-   `docker-compose.prod.yml` ;
-2. exécution de `docker compose up -d --pull always` sur ce fichier ;
+1. préparation de `/opt/<projet>` et du `.env` via GitHub Actions, puis build
+   de l’image (mode GitHub), ou réutilisation des fichiers existants ;
+2. génération du `docker-compose.prod.yml` s’il est absent, puis exécution
+   de `docker compose up -d --pull always` ;
 3. téléchargement de l'image GHCR et démarrage du conteneur applicatif ;
 4. connexion au réseau externe `internal_network` ;
 5. vérification que le conteneur reste actif ;
 6. vérification que le port interne saisi répond depuis `adminnginx` ;
-7. création et validation du vhost Nginx ;
-8. création du certificat puis activation HTTPS.
+7. contrôle/création du superutilisateur si Django est détecté ;
+8. création et validation du vhost Nginx ;
+9. création du certificat puis activation HTTPS.
 
-En cas d'échec, l'écran de progression indique l'image, le conteneur, le
-réseau ou le port concerné et affiche les 50 dernières lignes de logs lorsque
-le conteneur s'arrête ou ne répond pas.
+La configuration initiale du workflow, du jeton et des secrets est détaillée
+plus bas dans **Ajout automatique depuis les secrets GitHub**.
+
+En mode existant, l’écran de progression affiche les diagnostics et les
+50 dernières lignes des logs applicatifs. En mode GitHub, ces sorties sont
+masquées pour ne pas enregistrer de secrets applicatifs dans l’historique.
 
 Les erreurs Docker Compose courantes sont traduites en messages dédiés :
 
@@ -410,14 +415,25 @@ Nginx** est activée par défaut. Elle :
 - monte le volume externe `webapps_media` dans `/app/media` dans le conteneur
   applicatif ;
 - ajoute un bloc Nginx `location /media/` servi depuis
-  `/srv/webapps-media/`.
+  `/srv/webapps-media/<nom-du-dépôt>/`.
 
 Le projet Django déployé doit utiliser les réglages suivants :
 
 ```python
 MEDIA_URL = "/media/"
-MEDIA_ROOT = "/app/media"
+MEDIA_ROOT = "/app/media/<nom-du-dépôt>"
 ```
+
+Par exemple, le dépôt `seah78/cvportfolio` génère l’alias
+`/srv/webapps-media/cvportfolio/` ; configurer son `DJANGO_MEDIA_ROOT` sur
+`/app/media/cvportfolio`. Le sous-dossier doit être accessible en écriture à
+l’utilisateur du conteneur applicatif. Le montage du volume reste inchangé.
+
+Cette convention s’applique aux vhosts nouvellement générés. Les fichiers
+existants ne sont pas modifiés automatiquement : corriger leur alias dans
+l’éditeur de vhost puis valider/recharger Nginx. Avant de régénérer un ancien
+site qui utilisait la racine du volume, déplacer ses médias dans son propre
+sous-dossier et adapter son MEDIA_ROOT. Aucun déplacement n’est automatique.
 
 Créer le volume avant le premier déploiement s’il n’existe pas :
 
@@ -442,3 +458,94 @@ docker compose up -d
 [![forthebadge](https://forthebadge.com/images/badges/built-by-developers.svg)](https://forthebadge.com)
 
 **Sébastien HERLANT**
+
+## Ajout automatique depuis les secrets GitHub
+
+Le formulaire propose maintenant **Créer le .env et construire via GitHub Actions**,
+avec le nom exact de l'environnement GitHub et la branche/tag (par défaut `main`).
+GitHub ne restitue jamais les valeurs des secrets par API : le workflow du dépôt
+les utilise directement pour préparer le serveur par SSH, puis construire l'image.
+
+### Installation à faire une fois par dépôt
+
+Les fichiers prêts à copier sont :
+
+- `deployment/adminnginx-provision.yml` → `.github/workflows/adminnginx-provision.yml` ;
+- `deployment/adminnginx_prepare.py` → `.github/scripts/adminnginx_prepare.py`.
+
+Ils doivent être commités et poussés, notamment sur la branche par défaut pour
+activer `workflow_dispatch`, ainsi que sur la référence choisie. Des copies sont
+préparées dans les checkouts locaux de `cvportfolio` et `star-seah-tizen`.
+Les workflows existants déclenchés au push ne sont pas modifiés.
+
+Dans le `.env` d'AdminNginx, ajouter `ADMINNGINX_GITHUB_TOKEN` : un jeton limité aux
+dépôts concernés, avec **Actions: read/write** et **Environments: read**. Recréer
+le conteneur AdminNginx pour charger cette configuration. Ne jamais commiter ce jeton.
+`ADMINNGINX_BUILD_TIMEOUT=1800` fixe le délai maximal d'attente, validations GitHub
+comprises. Un timeout n'annule pas le workflow : vérifier sa fin avant de relancer.
+
+Dans chaque environnement GitHub, configurer :
+
+- secrets `SERVER_HOST`, `SERVER_USER`, `SERVER_PORT`, `SERVER_SSH_KEY` ;
+- secret `SERVER_KNOWN_HOSTS` : ligne known_hosts du serveur, vérifiée par un canal
+  de confiance (pour un port non standard, utiliser `[hôte]:port`) ;
+- secrets applicatifs avec leurs noms réels (`DJANGO_SECRET_KEY`, `DB_PASSWORD`, etc.) ;
+- variable `ADMINNGINX_ENV_KEYS` : tableau JSON des seules variables à exporter.
+
+Par exemple pour cvportfolio (compléter avec les paramètres SMTP/médias souhaités) :
+
+```json
+["DJANGO_SECRET_KEY", "DJANGO_DEBUG", "DJANGO_ALLOWED_HOSTS", "DJANGO_CSRF_TRUSTED_ORIGINS", "DJANGO_TRUST_PROXY", "DJANGO_MEDIA_ROOT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_HOST", "DB_PORT", "DJANGO_SUPERUSER_USERNAME", "DJANGO_SUPERUSER_EMAIL", "DJANGO_SUPERUSER_PASSWORD"]
+```
+
+Pour star-seah-tizen, utiliser notamment `DATABASE_URL` à la place des champs
+`DB_*` (voir son `.env.example`). Adapter `DJANGO_SUPERUSER_<CHAMP>` au modèle
+utilisateur du projet. Les valeurs non sensibles peuvent être des variables GitHub ;
+les secrets de même nom prennent priorité. Toute clé listée doit avoir une valeur
+configurée. Aucune valeur d'exemple n'est injectée automatiquement en production.
+Les clés `SERVER_*`, `GITHUB_*`, `ADMINNGINX_*` sont interdites dans cette liste.
+
+Le compte SSH doit pouvoir créer `/opt/<nom-du-dépôt>` et y écrire. Python 3 doit
+être installé sur le serveur. Le montage `/opt:/host/opt` d'AdminNginx doit viser
+ce même serveur. L'accès GHCR, PostgreSQL, le réseau `internal_network` et le volume
+média restent des prérequis. `localhost` dans un conteneur désigne ce conteneur,
+pas PostgreSQL sur l'hôte.
+
+### Déroulement et préservation des sites
+
+1. Le workflow crée `/opt/<dépôt>` si nécessaire. Il crée `.env` atomiquement avec
+   les permissions `0600` **seulement s'il est absent** ; un `.env` existant est conservé.
+   Les valeurs sont échappées pour Docker Compose, sans être affichées ni archivées.
+2. GitHub construit et publie une image `provision-<identifiant-unique>`.
+3. AdminNginx attend exactement ce run et vérifie le reçu présent sur son montage
+   local et l'empreinte du `.env` avant tout démarrage. Une mauvaise cible SSH bloque l'ajout.
+4. Le Compose existant est conservé ; sinon il est généré. Une surcharge
+   `.adminnginx-image.json` sélectionne l'image du build et le `.env`. Le service
+   applicatif doit porter le nom du dépôt. Les Compose personnalisés à chemins
+   bind relatifs nécessitent des chemins hôte adaptés au montage `/host/opt`.
+5. L'application démarre, ses migrations habituelles s'exécutent via son entrypoint,
+   puis le conteneur, le réseau et le port sont vérifiés.
+6. En mode automatique, `manage.py` dans le répertoire de travail indique Django.
+   Pour une structure différente, adapter l'image ; choisir **Django** pour exiger
+   ce contrôle ou **Autre** pour le désactiver.
+7. Un superutilisateur actif existant est conservé. Sinon Django crée un compte à
+   partir de `DJANGO_SUPERUSER_PASSWORD`, `DJANGO_SUPERUSER_<USERNAME_FIELD>` et des
+   `REQUIRED_FIELDS`, après validation du mot de passe. Un compte ordinaire ou
+   inactif du même identifiant n'est jamais modifié/promu : l'étape échoue.
+8. Nginx et le certificat ne sont configurés qu'après ces vérifications.
+
+Les ajouts simultanés via AdminNginx sont bloqués par un verrou. Éviter un déploiement
+push concurrent sur le même projet. Les erreurs applicatives sont résumées sans
+copier leurs logs potentiellement sensibles dans l'historique AdminNginx.
+En cas d'échec après démarrage, le conteneur et les fichiers sont conservés pour
+correction ; ce mécanisme ne réalise pas de rollback du site en production.
+
+Le Compose principal garde le tag `latest` pour rester compatible avec les workflows
+push existants. Pour redémarrer exactement l'image issue de l'ajout manuel :
+
+```bash
+docker compose -f docker-compose.prod.yml -f .adminnginx-image.json up -d
+```
+
+La mise à jour/rotation automatique d'un `.env` existant n'est pas incluse : sa
+préservation évite de remplacer les identifiants des deux sites déjà en production.

@@ -1,4 +1,8 @@
 from pathlib import Path
+import fcntl
+
+from .github_deploy import prepare_github_project
+from .django_bootstrap import ensure_django_superuser
 
 from .generator import (
     HOST_OPT_DIR,
@@ -59,11 +63,37 @@ def run_live_step(operation_id: str, name: str, callback) -> bool:
 
 
 def provision_site_live(data: dict, operation_id: str) -> None:
+    # Cross-process lock also protects the shared Nginx configuration.
+    try:
+        HOST_OPT_DIR.mkdir(parents=True, exist_ok=True)
+        lock_file = (HOST_OPT_DIR / ".adminnginx-provision.lock").open("a")
+    except OSError:
+        run_live_step(operation_id, "Accès au dossier serveur", lambda: (False, "Impossible d’accéder au montage /opt. Vérifiez ses permissions."))
+        finish_operation(operation_id, False)
+        return
+    with lock_file as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            run_live_step(operation_id, "Provisionnement occupé", lambda: (False, "Un ajout est déjà en cours. Réessayez après sa fin."))
+            finish_operation(operation_id, False)
+            return
+        _provision_site_live(data, operation_id)
+
+
+def _provision_site_live(data: dict, operation_id: str) -> None:
     project_dir = HOST_OPT_DIR / data["project_name"]
     compose_path = project_dir / "docker-compose.prod.yml"
     nginx_path = NGINX_CONFIG_DIR / f"{data['domain']}.conf"
 
     try:
+        if project_dir.is_symlink() or compose_path.is_symlink() or (project_dir / ".env").is_symlink():
+            raise ValueError("Le dossier projet et ses fichiers ne doivent pas être des liens symboliques.")
+        if data.get("deployment_mode") == "github":
+            if not run_live_step(operation_id, "Préparation du .env et build GitHub Actions",
+                                 lambda: prepare_github_project(data, project_dir)):
+                finish_operation(operation_id, False)
+                return
         if not run_live_step(
             operation_id,
             "Création du dossier projet",
@@ -79,10 +109,12 @@ def provision_site_live(data: dict, operation_id: str) -> None:
             operation_id,
             "Création du docker-compose",
             lambda: (
-                compose_path.write_text(
+                compose_path.is_file() or compose_path.write_text(
                     generate_docker_compose(
                         {
                             **data,
+                            "ghcr_image": (f"ghcr.io/{data['github_repo'].lower()}:latest"
+                                           if data.get("deployment_mode") == "github" else data["ghcr_image"]),
                             "has_env_file": (project_dir / ".env").is_file(),
                         }
                     ),
@@ -97,7 +129,7 @@ def provision_site_live(data: dict, operation_id: str) -> None:
         if not run_live_step(
             operation_id,
             "Démarrage Docker Compose",
-            lambda: run_application_compose(compose_path, data),
+            lambda: application_step(run_application_compose, data, compose_path),
         ):
             finish_operation(operation_id, False)
             return
@@ -105,8 +137,13 @@ def provision_site_live(data: dict, operation_id: str) -> None:
         if not run_live_step(
             operation_id,
             "Vérification du conteneur et du réseau",
-            lambda: verify_application_container(data),
+            lambda: application_step(verify_application_container, data),
         ):
+            finish_operation(operation_id, False)
+            return
+
+        if not run_live_step(operation_id, "Vérification du superutilisateur Django",
+                             lambda: ensure_django_superuser(data)):
             finish_operation(operation_id, False)
             return
 
@@ -279,3 +316,12 @@ def delete_site_live(filename: str, operation_id: str) -> None:
         )
 
         finish_operation(operation_id, False)
+
+
+def application_step(callback, data, compose_path=None):
+    result = callback(compose_path, data) if compose_path else callback(data)
+    if data.get("deployment_mode") == "github":
+        # Never persist arbitrary application/Compose output after injecting secrets.
+        return result[0], ("Étape applicative réussie." if result[0] else
+                           "Étape applicative échouée. Vérifiez la configuration, le registre, le réseau et les journaux du serveur.")
+    return result

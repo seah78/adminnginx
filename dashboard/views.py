@@ -66,7 +66,7 @@ def site_create(request):
             data["project_name"] = repo
             data["container_name"] = repo
             data["server_path"] = f"/opt/{repo}"
-            data["ghcr_image"] = f"ghcr.io/{owner}/{repo}:latest"
+            data["ghcr_image"] = f"ghcr.io/{owner.lower()}/{repo.lower()}:latest"
 
             operation_id = create_operation("provision_site")
 

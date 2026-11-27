@@ -1,3 +1,5 @@
+import re
+
 from django import forms
 
 
@@ -6,6 +8,42 @@ class SiteProvisionForm(forms.Form):
         label="Repo GitHub",
         help_text="Format : owner/repository",
     )
+
+    deployment_mode = forms.ChoiceField(
+        label="Préparation du projet",
+        choices=[("github", "Créer le .env et construire via GitHub Actions"),
+                 ("existing", "Utiliser la configuration et l’image existantes")],
+        initial="github",
+    )
+    github_environment = forms.CharField(
+        label="Environnement GitHub", required=False,
+        help_text="Nom exact dans Settings → Environments (ex. production).",
+    )
+    github_ref = forms.CharField(label="Branche ou tag GitHub", initial="main", required=False)
+    project_type = forms.ChoiceField(
+        label="Type de projet", initial="auto",
+        choices=[("auto", "Détecter Django automatiquement"), ("django", "Django"), ("other", "Autre")],
+    )
+
+    def clean_github_repo(self):
+        value = self.cleaned_data["github_repo"].strip()
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", value):
+            raise forms.ValidationError("Utilisez owner/repository, sans URL ni chemin.")
+        if value.split("/")[1].lower() in {"adminnginx", "nginx_proxy", "certbot"}:
+            raise forms.ValidationError("Ce nom de projet est réservé.")
+        return value
+
+    def clean_domain(self):
+        value = self.cleaned_data["domain"].strip().lower()
+        if len(value) > 253 or not re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", value):
+            raise forms.ValidationError("Saisissez un nom de domaine valide, sans protocole ni chemin.")
+        return value
+
+    def clean(self):
+        data = super().clean()
+        if data.get("deployment_mode") == "github" and not data.get("github_environment"):
+            self.add_error("github_environment", "Indiquez l’environnement contenant les secrets du projet.")
+        return data
 
     domain = forms.CharField(
         label="Domaine principal",
@@ -33,7 +71,8 @@ class SiteProvisionForm(forms.Form):
         label="Partager le dossier media avec Nginx",
         help_text=(
             "Monte le volume externe webapps_media dans /app/media "
-            "et publie son contenu sous /media/."
+            "et publie uniquement le sous-dossier portant le nom du dépôt "
+            "sous /media/. Configurez MEDIA_ROOT sur /app/media/<nom-du-dépôt>."
         ),
         required=False,
         initial=True,

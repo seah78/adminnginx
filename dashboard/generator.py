@@ -139,11 +139,15 @@ def generate_media_location(data: dict) -> str:
     if not data.get("enable_media", False):
         return ""
 
-    return """
-    location /media/ {
-        alias /srv/webapps-media/;
+    project_name = data.get("project_name", "")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", project_name):
+        raise ValueError("Nom de projet invalide pour le dossier média.")
+
+    return f"""
+    location /media/ {{
+        alias /srv/webapps-media/{project_name}/;
         autoindex off;
-    }
+    }}
 """
 
 
@@ -197,6 +201,24 @@ def run_application_compose(
                 f"Fichier Compose introuvable : {compose_path}",
             )
 
+        overrides = []
+        if data.get("deployment_mode") == "github":
+            # Preserve existing volumes, database services and other production settings.
+            import json
+            override_path = compose_path.parent / ".adminnginx-image.json"
+            if override_path.is_symlink():
+                return False, "Le fichier de surcharge Compose ne doit pas être un lien symbolique."
+            services = subprocess.run(
+                ["docker", "compose", "-f", str(compose_path), "config", "--services"],
+                capture_output=True, text=True, timeout=30, check=False,
+            )
+            if services.returncode or data["project_name"] not in services.stdout.splitlines():
+                return False, "Le Compose existant doit déclarer un service portant le nom du dépôt."
+            override_path.write_text(json.dumps({"services": {data["project_name"]: {
+                "image": data["ghcr_image"], "env_file": [".env"]
+            }}}))
+            overrides = ["-f", str(override_path)]
+
         result = subprocess.run(
             [
                 "docker",
@@ -205,6 +227,7 @@ def run_application_compose(
                 str(compose_path.parent),
                 "-f",
                 str(compose_path),
+                *overrides,
                 "up",
                 "-d",
                 "--pull",
