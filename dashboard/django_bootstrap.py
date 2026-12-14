@@ -1,6 +1,8 @@
 """Idempotent bootstrap executed inside the application's own Django runtime."""
 import docker
 
+from .generator import application_log_hint
+
 SCRIPT = '''
 import os
 from django.contrib.auth import get_user_model
@@ -37,7 +39,14 @@ def ensure_django_superuser(data):
             return False, "Impossible de détecter Django ; vérifiez Python et manage.py dans le conteneur."
         result = container.exec_run(["python", "manage.py", "shell", "-c", SCRIPT])
         if result.exit_code:
-            return False, "Échec du contrôle Django. Vérifiez les migrations, DJANGO_SUPERUSER_<champ>, DJANGO_SUPERUSER_PASSWORD et la politique de mot de passe. Un identifiant existant n’est jamais promu ni modifié."
+            output = result.output.decode("utf-8", errors="replace")
+            if "Identifiants DJANGO_SUPERUSER_* manquants." in output:
+                return False, "Identifiants du superutilisateur Django manquants. Vérifiez les variables DJANGO_SUPERUSER_*."
+            if "Identifiant déjà utilisé : aucune promotion automatique." in output:
+                return False, "L’identifiant prévu pour le superutilisateur est déjà utilisé par un autre compte."
+            if "ValidationError:" in output:
+                return False, "Django a refusé la validation du superutilisateur. Vérifiez notamment la politique de mot de passe."
+            return False, "Échec du contrôle Django. " + application_log_hint(output)
         # Application output may contain sensitive settings: return only our status.
         return True, "Superutilisateur Django actif vérifié ou créé."
     except Exception:

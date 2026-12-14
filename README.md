@@ -478,9 +478,12 @@ activer `workflow_dispatch`, ainsi que sur la référence choisie. Des copies so
 préparées dans les checkouts locaux de `cvportfolio` et `star-seah-tizen`.
 Les workflows existants déclenchés au push ne sont pas modifiés.
 
-Dans le `.env` d'AdminNginx, ajouter `ADMINNGINX_GITHUB_TOKEN` : un jeton limité aux
-dépôts concernés, avec **Actions: read/write** et **Environments: read**. Recréer
-le conteneur AdminNginx pour charger cette configuration. Ne jamais commiter ce jeton.
+Dans `/opt/adminnginx/.env`, ajouter `ADMINNGINX_GITHUB_TOKEN` : un jeton GitHub
+fine-grained limité aux dépôts à provisionner, avec **Actions: read/write**.
+Ce droit couvre la vérification de l'environnement et le déclenchement du workflow.
+Recréer le conteneur AdminNginx pour charger cette configuration. Le workflow
+utilise son propre `GITHUB_TOKEN` pour publier l'image. Le serveur doit disposer
+séparément d'un accès en lecture aux images privées sur GHCR.
 `ADMINNGINX_BUILD_TIMEOUT=1800` fixe le délai maximal d'attente, validations GitHub
 comprises. Un timeout n'annule pas le workflow : vérifier sa fin avant de relancer.
 
@@ -491,6 +494,14 @@ Dans chaque environnement GitHub, configurer :
   de confiance (pour un port non standard, utiliser `[hôte]:port`) ;
 - secrets applicatifs avec leurs noms réels (`DJANGO_SECRET_KEY`, `DB_PASSWORD`, etc.) ;
 - variable `ADMINNGINX_ENV_KEYS` : tableau JSON des seules variables à exporter.
+
+Utiliser le même jeu de cinq secrets SSH pour chaque projet provisionné, avec
+les valeurs propres au serveur cible. Les déploiements sur push de
+`cvportfolio` et `star-seah-tizen` utilisent leurs secrets de dépôt, dont
+`SERVER_APP_DIR`. Conserver ces secrets tant que ces workflows sont utilisés.
+Le workflow de provisionnement déduit le chemin `/opt/<nom-du-dépôt>` et
+n'utilise pas `SERVER_APP_DIR`. Pour ASTRA, saisir `seah78/ASTRA` dans AdminNginx
+afin que le chemin corresponde à `/opt/ASTRA`.
 
 Par exemple pour cvportfolio (compléter avec les paramètres SMTP/médias souhaités) :
 

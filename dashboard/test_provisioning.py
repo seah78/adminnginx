@@ -7,11 +7,12 @@ from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
 
-from deployment.adminnginx_prepare import render_env, REMOTE
+from deployment.adminnginx_prepare import explain_ssh_failure, render_env, REMOTE
 from .django_bootstrap import ensure_django_superuser, SCRIPT
 from .forms import SiteProvisionForm
 from .github_deploy import prepare_github_project
-from .provisioner import _provision_site_live, application_step
+from .generator import explain_compose_failure, verify_application_container
+from .provisioner import _provision_site_live
 
 
 class EnvironmentTests(SimpleTestCase):
@@ -69,7 +70,7 @@ class GithubTests(SimpleTestCase):
             result = MagicMock(ok=True, content=b"json")
             result.json.return_value = body
             return result
-        request.side_effect = [response({}), response({}), response({"workflow_runs": [run]}),
+        request.side_effect = [response({}), response({}), response({}), response({}), response({"workflow_runs": [run]}),
                                response({**run, "status": "completed", "conclusion": "success"})]
         data = {"github_repo": "owner/project", "github_environment": "production"}
         with tempfile.TemporaryDirectory() as root:
@@ -86,10 +87,71 @@ class GithubTests(SimpleTestCase):
     def test_missing_token_stops(self):
         self.assertFalse(prepare_github_project({}, Path("/unused"))[0])
 
-    def test_application_output_is_not_persisted(self):
-        result = application_step(lambda data: (False, "secret-password"), {"deployment_mode": "github"})
-        self.assertFalse(result[0])
-        self.assertNotIn("secret-password", result[1])
+    @patch.dict(os.environ, {"ADMINNGINX_GITHUB_TOKEN": "private-token"})
+    @patch("dashboard.github_deploy.requests.request")
+    def test_environment_404_identifies_api_call_without_response_body(self, request):
+        request.side_effect = [
+            MagicMock(ok=True, content=b""),
+            MagicMock(ok=False, status_code=404, text="hidden-password"),
+        ]
+        ok, message = prepare_github_project(
+            {"github_repo": "owner/project", "github_environment": "production"}, Path("/unused")
+        )
+        self.assertFalse(ok)
+        self.assertIn("Accès à l'environnement GitHub (GitHub HTTP 404)", message)
+        self.assertNotIn("hidden-password", message)
+
+    @patch.dict(os.environ, {"ADMINNGINX_GITHUB_TOKEN": "private-token"})
+    @patch("dashboard.github_deploy.requests.request")
+    def test_failed_workflow_identifies_registry_login(self, request):
+        def response(body):
+            result = MagicMock(ok=True, content=b"json")
+            result.json.return_value = body
+            return result
+        request.side_effect = [
+            response({}), response({}), response({}),
+            response({"workflow_run_id": 123}),
+            response({"status": "completed", "conclusion": "failure"}),
+            response({"jobs": [{"steps": [
+                {"name": "Run docker/login-action@v3", "conclusion": "failure"},
+            ]}]}),
+        ]
+        ok, message = prepare_github_project(
+            {"github_repo": "owner/project", "github_environment": "production"}, Path("/unused")
+        )
+        self.assertFalse(ok)
+        self.assertIn("Connexion de GitHub Actions à GHCR", message)
+        self.assertIn("/actions/runs/123", message)
+
+    def test_compose_failure_classifies_registry_auth_without_raw_output(self):
+        message = explain_compose_failure(
+            "unauthorized: hidden-password", {"deployment_mode": "github"}, 1
+        )
+        self.assertIn("Accès à l’image GHCR refusé", message)
+        self.assertNotIn("hidden-password", message)
+
+    @patch("dashboard.generator.docker.from_env")
+    def test_container_failure_classifies_database_auth_without_raw_output(self, docker):
+        container = docker.return_value.containers.get.return_value
+        container.status = "exited"
+        container.logs.return_value = b"password authentication failed for user hidden-password"
+        ok, message = verify_application_container(
+            {"deployment_mode": "github", "container_name": "example"}
+        )
+        self.assertFalse(ok)
+        self.assertIn("Authentification à la base de données refusée", message)
+        self.assertNotIn("hidden-password", message)
+
+    def test_ssh_failure_separates_host_identity_auth_and_permissions(self):
+        for code, output, category in [
+            (255, "Host key verification failed. hidden-host", "SERVER_KNOWN_HOSTS"),
+            (255, "Permission denied (publickey). hidden-host", "Authentification SSH refusée"),
+            (74, "hidden-host", "préparation du .env impossible"),
+        ]:
+            with self.subTest(category=category):
+                message = explain_ssh_failure(code, output)
+                self.assertIn(category, message)
+                self.assertNotIn("hidden-host", message)
 
 
 class FormTests(SimpleTestCase):
@@ -153,7 +215,7 @@ class FailureBoundaryTests(SimpleTestCase):
                 result.json.return_value = body
                 return result
             run = {"id": 123, "display_title": "adminnginx-" + "a" * 32, "status": "completed", "conclusion": conclusion}
-            request.side_effect = [response({}), response({}), response({"workflow_runs": [run]})]
+            request.side_effect = [response({}), response({}), response({}), response({}), response({"workflow_runs": [run]}), response({"jobs": []})]
             data = {"github_repo": "owner/project", "github_environment": "production"}
             with tempfile.TemporaryDirectory() as root:
                 self.assertFalse(prepare_github_project(data, Path(root))[0])

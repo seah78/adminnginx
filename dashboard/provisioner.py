@@ -129,7 +129,7 @@ def _provision_site_live(data: dict, operation_id: str) -> None:
         if not run_live_step(
             operation_id,
             "Démarrage Docker Compose",
-            lambda: application_step(run_application_compose, data, compose_path),
+            lambda: run_application_compose(compose_path, data),
         ):
             finish_operation(operation_id, False)
             return
@@ -137,7 +137,7 @@ def _provision_site_live(data: dict, operation_id: str) -> None:
         if not run_live_step(
             operation_id,
             "Vérification du conteneur et du réseau",
-            lambda: application_step(verify_application_container, data),
+            lambda: verify_application_container(data),
         ):
             finish_operation(operation_id, False)
             return
@@ -316,12 +316,3 @@ def delete_site_live(filename: str, operation_id: str) -> None:
         )
 
         finish_operation(operation_id, False)
-
-
-def application_step(callback, data, compose_path=None):
-    result = callback(compose_path, data) if compose_path else callback(data)
-    if data.get("deployment_mode") == "github":
-        # Never persist arbitrary application/Compose output after injecting secrets.
-        return result[0], ("Étape applicative réussie." if result[0] else
-                           "Étape applicative échouée. Vérifiez la configuration, le registre, le réseau et les journaux du serveur.")
-    return result

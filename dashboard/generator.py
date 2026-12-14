@@ -41,11 +41,57 @@ APPLICATION_START_TIMEOUT = int(
 )
 
 
+def safe_compose_failure(output: str, returncode: int) -> str:
+    normalized = output.lower()
+    if "network" in normalized and ("not found" in normalized or "declared as external" in normalized):
+        return "Réseau Docker externe introuvable. Vérifiez internal_network et les réseaux déclarés dans Compose."
+    if "volume" in normalized and ("not found" in normalized or "declared as external" in normalized):
+        return "Volume Docker externe introuvable. Vérifiez les volumes déclarés dans Compose."
+    if any(marker in normalized for marker in ("manifest unknown", "no such image")) or (
+        "manifest for" in normalized and "not found" in normalized
+    ):
+        return "Image ou tag introuvable sur GHCR. Vérifiez le tag publié par le workflow."
+    if any(marker in normalized for marker in (
+        "pull access denied", "unauthorized", "authentication required",
+        "failed to authorize", "credential", "requested access to the resource is denied",
+    )) or ("ghcr.io" in normalized and "denied" in normalized):
+        return "Accès à l’image GHCR refusé. Vérifiez le login Docker, l’accès en lecture au paquet et DOCKER_CONFIG_PATH."
+    if any(marker in normalized for marker in ("no such host", "i/o timeout", "tls handshake", "dial tcp")):
+        return "Connexion de Docker au registre ou au réseau impossible. Vérifiez le DNS et la connectivité du serveur."
+    if "already in use" in normalized:
+        return "Conflit Docker. Vérifiez si le nom du conteneur ou le port est déjà utilisé."
+    if "env file" in normalized or ".env" in normalized:
+        return "Docker Compose ne peut pas charger le .env. Vérifiez sa présence, son format et ses permissions."
+    if "docker daemon" in normalized or "docker.sock" in normalized:
+        return "Moteur Docker inaccessible depuis AdminNginx. Vérifiez le service Docker et son socket."
+    return f"Échec de docker compose up (code {returncode}). Consultez les journaux Docker sur le serveur."
+
+
+def application_log_hint(logs: str) -> str:
+    normalized = logs.lower()
+    if "password authentication failed" in normalized or "access denied for user" in normalized:
+        return "Authentification à la base de données refusée. Vérifiez le rôle et le mot de passe applicatifs."
+    if "could not translate host name" in normalized or "name or service not known" in normalized:
+        return "Nom d’hôte applicatif introuvable. Vérifiez notamment l’hôte de la base et le réseau Docker."
+    if "connection refused" in normalized or "connection timed out" in normalized:
+        return "Connexion à une dépendance refusée ou expirée. Vérifiez notamment la base de données, son hôte et son port."
+    if re.search(r'database .* does not exist', normalized):
+        return "Base de données introuvable. Vérifiez son nom et sa création sur le serveur."
+    if "permission denied for schema" in normalized or "permission denied for table" in normalized:
+        return "Permissions SQL insuffisantes. Vérifiez les droits du rôle applicatif sur la base et le schéma."
+    if "migration" in normalized:
+        return "Les logs mentionnent les migrations. Vérifiez leur exécution et l’état de la base."
+    return "Consultez les logs du conteneur sur le serveur."
+
+
 def explain_compose_failure(
     output: str,
     data: dict,
     returncode: int,
 ) -> str:
+    if data.get("deployment_mode") == "github":
+        return safe_compose_failure(output, returncode)
+
     normalized = output.lower()
     image_name = data["ghcr_image"]
     container_name = data["container_name"]
@@ -212,7 +258,9 @@ def run_application_compose(
                 ["docker", "compose", "-f", str(compose_path), "config", "--services"],
                 capture_output=True, text=True, timeout=30, check=False,
             )
-            if services.returncode or data["project_name"] not in services.stdout.splitlines():
+            if services.returncode:
+                return False, "Validation du fichier Compose impossible. " + safe_compose_failure(services.stderr, services.returncode)
+            if data["project_name"] not in services.stdout.splitlines():
                 return False, "Le Compose existant doit déclarer un service portant le nom du dépôt."
             override_path.write_text(json.dumps({"services": {data["project_name"]: {
                 "image": data["ghcr_image"], "env_file": [".env"]
@@ -255,7 +303,7 @@ def run_application_compose(
                 ),
             )
 
-        return True, output or (
+        return True, (output if data.get("deployment_mode") != "github" else "") or (
             f"Projet Compose démarré : {data['container_name']}"
         )
 
@@ -266,6 +314,8 @@ def run_application_compose(
             "adminnginx. Reconstruisez l'image avec le Dockerfile actuel.",
         )
     except subprocess.TimeoutExpired as error:
+        if data.get("deployment_mode") == "github":
+            return False, f"Délai dépassé pendant Docker Compose ({error.timeout} s). Vérifiez Docker, le registre et l’état du conteneur."
         output = "\n".join(
             part.strip()
             for part in (error.stdout, error.stderr)
@@ -277,6 +327,8 @@ def run_application_compose(
             f"{output or 'Aucune sortie Docker.'}",
         )
     except Exception as error:
+        if data.get("deployment_mode") == "github":
+            return False, "Impossible de préparer ou lancer Docker Compose. Vérifiez les droits sur le dossier projet et le socket Docker."
         return (
             False,
             f"Erreur inattendue pendant docker compose up : {error}",
@@ -286,6 +338,13 @@ def run_application_compose(
 def verify_application_container(data: dict) -> tuple[bool, str]:
     """Check the state and shared network required for Nginx DNS."""
     container_name = data["container_name"]
+
+    safe_logs = data.get("deployment_mode") == "github"
+
+    def log_details(logs):
+        if safe_logs:
+            return application_log_hint(logs)
+        return f"Derniers logs :\n{logs or 'Aucun log disponible.'}"
 
     try:
         client = docker.from_env()
@@ -302,7 +361,7 @@ def verify_application_container(data: dict) -> tuple[bool, str]:
                 False,
                 f"Le conteneur {container_name} n'est pas actif "
                 f"(état : {container.status}).\n"
-                f"Derniers logs :\n{logs or 'Aucun log disponible.'}",
+                + log_details(logs),
             )
 
         networks = container.attrs.get("NetworkSettings", {}).get(
@@ -331,7 +390,7 @@ def verify_application_container(data: dict) -> tuple[bool, str]:
                     False,
                     f"Le conteneur {container_name} s'est arrêté pendant son "
                     f"démarrage (état : {container.status}).\n"
-                    f"Derniers logs :\n{logs or 'Aucun log disponible.'}",
+                    + log_details(logs),
                 )
 
             try:
@@ -368,9 +427,9 @@ def verify_application_container(data: dict) -> tuple[bool, str]:
                 f"{data['internal_port']} ne répond pas après "
                 f"{APPLICATION_START_TIMEOUT} secondes. Vérifiez le port "
                 "interne saisi et la commande de démarrage de l'image.\n"
-                f"Dernière erreur réseau : {last_connection_error}\n"
-                f"{exposed_hint}\n"
-                f"Derniers logs :\n{logs or 'Aucun log disponible.'}",
+                + ("" if safe_logs else f"Dernière erreur réseau : {last_connection_error}\n")
+                + f"{exposed_hint}\n"
+                + log_details(logs),
             )
 
         network_ip = networks[APPLICATION_NETWORK].get(
@@ -390,12 +449,16 @@ def verify_application_container(data: dict) -> tuple[bool, str]:
             f"Le conteneur {container_name} est introuvable après sa création.",
         )
     except APIError as error:
+        if safe_logs:
+            return False, "Docker refuse la lecture de l’état du conteneur. Vérifiez le moteur et son socket."
         return (
             False,
             f"Impossible de vérifier le conteneur {container_name}.\n"
             f"Détail Docker : {error}",
         )
     except Exception as error:
+        if safe_logs:
+            return False, "Vérification du conteneur impossible. Vérifiez le moteur Docker et le socket."
         return (
             False,
             f"Erreur inattendue pendant la vérification de {container_name} : "
