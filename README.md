@@ -76,6 +76,22 @@ Les vhosts placés dans `nginx-config` doivent obligatoirement se terminer par
 
 ---
 
+### Contrôle des vhosts au démarrage
+
+À chaque démarrage du conteneur AdminNginx, la commande `check_vhosts` examine
+les fichiers `.conf` et complète les écoutes IPv6 manquantes pour les ports
+HTTP et HTTPS standard. Elle valide la configuration globale avec `nginx -t`
+et recharge Nginx uniquement si des fichiers ont changé. En cas d'échec,
+elle rétablit les fichiers modifiés et écrit le diagnostic dans les logs
+d'AdminNginx. Les liens symboliques sont ignorés et les directives d'écoute
+personnalisées restent à examiner dans l'éditeur de vhost.
+
+Pour relancer ce contrôle sur un serveur déjà démarré :
+
+```bash
+docker exec adminnginx python manage.py check_vhosts
+```
+
 ### Rôle du proxy
 
 Ce proxy est utilisé par `adminnginx` pour :

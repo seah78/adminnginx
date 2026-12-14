@@ -1,7 +1,12 @@
 import os
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from unittest.mock import MagicMock, patch
 
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.test import SimpleTestCase
 
 from .generator import (
@@ -369,3 +374,42 @@ server {
         self.assertIn("listen [::]:80;", content)
         self.assertIn("listen [::]:443 ssl;", content)
         self.assertEqual(add_ipv6_listeners(content), (content, 0))
+
+
+class StartupVhostCheckTests(SimpleTestCase):
+    def setUp(self):
+        directory = self.enterContext(TemporaryDirectory())
+        self.root = Path(directory)
+        self.enterContext(patch("dashboard.generator.HOST_OPT_DIR", self.root))
+        self.enterContext(patch("dashboard.generator.NGINX_CONFIG_DIR", self.root))
+        self.test_nginx = self.enterContext(patch("dashboard.generator.nginx_test", return_value=(True, "")))
+        self.reload_nginx = self.enterContext(patch("dashboard.generator.nginx_reload", return_value=(True, "")))
+        self.http = self.root / "http.conf"
+        self.tls = self.root / "tls.conf"
+        self.http.write_text("server { listen 80; }")
+        self.tls.write_text("server { listen 443 ssl; }")
+
+    def test_repairs_all_vhosts_and_reloads_once(self):
+        call_command("check_vhosts", stdout=StringIO())
+        self.assertIn("listen [::]:80;", self.http.read_text())
+        self.assertIn("listen [::]:443 ssl;", self.tls.read_text())
+        self.test_nginx.assert_called_once()
+        self.reload_nginx.assert_called_once()
+
+        call_command("check_vhosts", stdout=StringIO())
+        self.reload_nginx.assert_called_once()
+
+    def test_restores_all_vhosts_if_validation_fails(self):
+        self.test_nginx.return_value = (False, "invalid config")
+        with self.assertRaisesMessage(CommandError, "invalid config"):
+            call_command("check_vhosts", stdout=StringIO(), stderr=StringIO())
+        self.assertEqual(self.http.read_text(), "server { listen 80; }")
+        self.assertEqual(self.tls.read_text(), "server { listen 443 ssl; }")
+        self.reload_nginx.assert_not_called()
+
+    def test_restores_all_vhosts_if_reload_fails(self):
+        self.reload_nginx.return_value = (False, "reload failed")
+        with self.assertRaisesMessage(CommandError, "reload failed"):
+            call_command("check_vhosts", stdout=StringIO(), stderr=StringIO())
+        self.assertEqual(self.http.read_text(), "server { listen 80; }")
+        self.assertEqual(self.tls.read_text(), "server { listen 443 ssl; }")
