@@ -1,3 +1,4 @@
+import fcntl
 import os
 import re
 import socket
@@ -517,6 +518,7 @@ def generate_nginx_https_vhost(data: dict) -> str:
 
 server {{
     listen 443 ssl;
+    listen [::]:443 ssl;
     http2 on;
     server_name {server_names};
 
@@ -612,6 +614,54 @@ def get_vhost_detail(filename: str) -> dict | None:
     }
 
 
+def add_ipv6_listeners(content: str) -> tuple[str, int]:
+    """Pair standard wildcard IPv4 listeners with IPv6 in each server block."""
+    tokens = re.finditer(
+        r"""#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{};]|(?:\\.|\$\{[^}]+\}|[^\s{};#"'\\])+""",
+        content,
+    )
+    blocks = []
+    directive = []
+    edits = []
+    for token in tokens:
+        value = token.group()
+        if value.startswith("#"):
+            continue
+        if value == "{":
+            blocks.append([] if not blocks and directive == ["server"] else None)
+        elif value == "}":
+            if not blocks:
+                return content, 0
+            listeners = blocks.pop()
+            if listeners is not None:
+                ipv6_addresses = {address for address, _, _ in listeners if address.startswith("[")}
+                for address, options, end in listeners:
+                    port = address.removeprefix("0.0.0.0:").removeprefix("*:")
+                    if (port, options) not in (("80", []), ("443", ["ssl"])):
+                        continue
+                    endpoint = f"[::]:{port}"
+                    if endpoint in ipv6_addresses or (port == "80" and "[::]" in ipv6_addresses):
+                        continue
+                    line_start = content.rfind("\n", 0, end) + 1
+                    indent = re.match(r"[ \t]*", content[line_start:]).group()
+                    suffix = " ssl" if options else ""
+                    edits.append((end, f"\n{indent}listen {endpoint}{suffix};"))
+                    ipv6_addresses.add(endpoint)
+        elif value == ";":
+            if blocks and blocks[-1] is not None and directive[:1] == ["listen"] and len(directive) >= 2:
+                blocks[-1].append((directive[1], directive[2:], token.end()))
+        else:
+            directive.append(value)
+            continue
+        directive.clear()
+
+    if blocks:
+        return content, 0
+    for position, insertion in sorted(edits, reverse=True):
+        content = content[:position] + insertion + content[position:]
+    return content, len(edits)
+
+
 def update_vhost_file(filename: str, content: str) -> bool:
     safe_filename = Path(filename).name
 
@@ -626,6 +676,28 @@ def update_vhost_file(filename: str, content: str) -> bool:
     conf_path.write_text(content, encoding="utf-8")
 
     return True
+
+
+def validate_vhost_update(filename: str, content: str) -> tuple[bool, str]:
+    try:
+        with (HOST_OPT_DIR / ".adminnginx-provision.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            previous = get_vhost_detail(filename)
+            if previous is None or not update_vhost_file(filename, content):
+                return False, "Impossible d’enregistrer le fichier du vhost."
+            success, output = nginx_test()
+            if success:
+                return True, output
+            try:
+                restored = update_vhost_file(filename, previous["content"])
+            except OSError:
+                restored = False
+            status = "Fichier précédent rétabli." if restored else "Impossible de rétablir le fichier précédent."
+            return False, f"Configuration refusée par Nginx. {status}\n{output}"
+    except BlockingIOError:
+        return False, "Une modification Nginx est déjà en cours. Réessayez après sa fin."
+    except OSError:
+        return False, "Impossible d’accéder au montage /opt ou d’écrire le fichier du vhost."
 
 
 def list_ssl_certificates() -> list[dict]:

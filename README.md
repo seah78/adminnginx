@@ -524,8 +524,8 @@ pas PostgreSQL sur l'hôte.
 
 ### Déroulement et préservation des sites
 
-1. Le workflow crée `/opt/<dépôt>` si nécessaire. Il crée `.env` atomiquement avec
-   les permissions `0600` **seulement s'il est absent** ; un `.env` existant est conservé.
+1. Le workflow crée `/opt/<dépôt>` si nécessaire. Il remplace `.env` atomiquement à
+   chaque provisionnement GitHub, avec les permissions `0600`.
    Les valeurs sont échappées pour Docker Compose, sans être affichées ni archivées.
 2. GitHub construit et publie une image `provision-<identifiant-unique>`.
 3. AdminNginx attend exactement ce run et vérifie le reçu présent sur son montage
@@ -558,5 +558,7 @@ push existants. Pour redémarrer exactement l'image issue de l'ajout manuel :
 docker compose -f docker-compose.prod.yml -f .adminnginx-image.json up -d
 ```
 
-La mise à jour/rotation automatique d'un `.env` existant n'est pas incluse : sa
-préservation évite de remplacer les identifiants des deux sites déjà en production.
+Pour appliquer une modification de configuration GitHub, relancer le
+provisionnement depuis AdminNginx. Le `.env` est reconstruit intégralement à
+partir de `ADMINNGINX_ENV_KEYS` : inclure toutes les clés requises par le site.
+Une modification des secrets GitHub seule ne déclenche pas de déploiement.

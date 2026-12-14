@@ -36,11 +36,27 @@
   <form method="post" class="form">
     {% csrf_token %}
 
+    {% if preview_count is not None %}
+    <p>{{ preview_count }} écoute(s) IPv6 ajoutée(s) dans l’éditeur. Enregistrez pour valider avec Nginx.</p>
+    {% elif missing_ipv6 %}
+    <p>{{ missing_ipv6 }} écoute(s) IPv6 manquante(s) pour les directives HTTP et HTTPS standard.</p>
+    {% else %}
+    <p>Aucune écoute IPv6 standard à ajouter. Vérifiez manuellement les adresses et options personnalisées.</p>
+    {% endif %}
+
     <div class="form-group">
+      {{ form.content.errors }}
       {{ form.content }}
     </div>
 
+    {% if validation_output %}
+    <pre class="code-block">{{ validation_output }}</pre>
+    {% endif %}
+
     <div class="actions">
+      <button class="button" type="submit" name="action" value="preview_ipv6">
+        Proposer la correction IPv6
+      </button>
       <button class="button" type="submit">
         Enregistrer
       </button>

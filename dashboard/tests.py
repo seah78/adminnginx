@@ -6,6 +6,7 @@ from django.test import SimpleTestCase
 
 from .generator import (
     APPLICATION_NETWORK,
+    add_ipv6_listeners,
     explain_compose_failure,
     generate_docker_compose,
     generate_nginx_https_vhost,
@@ -336,3 +337,35 @@ class VersionTests(SimpleTestCase):
         self.assertEqual(response.json()["version"], "build-42")
         self.assertEqual(response.json()["deployment"], "production-paris")
         self.assertEqual(response["Cache-Control"], "no-store")
+
+
+class IPv6VhostTests(SimpleTestCase):
+    def test_repairs_each_server_without_touching_nested_or_quoted_text(self):
+        content = """
+server {
+    listen 80;
+    # listen [::]:80;
+    location / { return 200 "listen [::]:80; }"; }
+}
+server {
+    listen 443 ssl;
+    ssl_certificate /existing.pem;
+}
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+}
+"""
+        corrected, count = add_ipv6_listeners(content)
+        self.assertEqual(count, 2)
+        self.assertIn("listen 80;\n    listen [::]:80;", corrected)
+        self.assertIn("listen [::]:443 ssl;\n    ssl_certificate /existing.pem;", corrected)
+        self.assertEqual(add_ipv6_listeners(corrected), (corrected, 0))
+
+    def test_generated_https_has_all_standard_listeners(self):
+        content = generate_nginx_https_vhost({
+            "domain": "example.com", "container_name": "example", "internal_port": 8000, "include_www": False,
+        })
+        self.assertIn("listen [::]:80;", content)
+        self.assertIn("listen [::]:443 ssl;", content)
+        self.assertEqual(add_ipv6_listeners(content), (content, 0))

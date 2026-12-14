@@ -18,7 +18,8 @@ from .forms import (
 )
 
 from .generator import (
-    update_vhost_file,
+    add_ipv6_listeners,
+    validate_vhost_update,
     list_vhosts,
     get_vhost_detail,
     get_dashboard_summary,
@@ -151,34 +152,32 @@ def site_edit(request, filename):
             status=404,
         )
 
-    form = VhostEditForm(
-        initial={
-            "content": vhost["content"],
-        }
-    )
+    content = vhost["content"]
+    _, missing_ipv6 = add_ipv6_listeners(content)
+    form = VhostEditForm(initial={"content": content})
+    preview_count = None
+    validation_output = ""
 
     if request.method == "POST":
         form = VhostEditForm(request.POST)
-
         if form.is_valid():
-            update_vhost_file(
-                filename,
-                form.cleaned_data["content"],
-            )
+            submitted = form.cleaned_data["content"]
+            if request.POST.get("action") == "preview_ipv6":
+                corrected, preview_count = add_ipv6_listeners(submitted)
+                form = VhostEditForm(initial={"content": corrected})
+            else:
+                success, validation_output = validate_vhost_update(filename, submitted)
+                if success:
+                    return redirect("site_detail", filename=filename)
+                form.add_error("content", "Enregistrement impossible. Consultez le diagnostic ci-dessous.")
 
-            return redirect(
-                "site_detail",
-                filename=filename,
-            )
-
-    return render(
-        request,
-        "dashboard/site_edit.html",
-        {
-            "vhost": vhost,
-            "form": form,
-        },
-    )
+    return render(request, "dashboard/site_edit.html", {
+        "vhost": vhost,
+        "form": form,
+        "missing_ipv6": missing_ipv6,
+        "preview_count": preview_count,
+        "validation_output": validation_output,
+    })
 
 
 @login_required

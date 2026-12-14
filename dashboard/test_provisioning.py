@@ -43,7 +43,7 @@ class EnvironmentTests(SimpleTestCase):
         with self.assertRaises(ValueError):
             render_env({}, {}, ["DB_PASSWORD"])
 
-    def test_remote_creation_is_private_and_preserves_existing(self):
+    def test_remote_refresh_is_private_and_replaces_existing(self):
         import subprocess
         with tempfile.TemporaryDirectory() as root:
             script = REMOTE.replace("pathlib.Path('/opt')", f"pathlib.Path({root!r})")
@@ -54,8 +54,12 @@ class EnvironmentTests(SimpleTestCase):
             self.assertEqual(run("a" * 32, "PASSWORD='first'\n").returncode, 0)
             env = Path(root) / "example/.env"
             self.assertEqual(env.stat().st_mode & 0o777, 0o600)
-            self.assertEqual(run("b" * 32, "PASSWORD='second'\n").returncode, 0)
-            self.assertEqual(env.read_text(), "PASSWORD='first'\n")
+            self.assertEqual(run("a" * 32, "PASSWORD='second'\n").returncode, 0)
+            self.assertEqual(env.read_text(), "PASSWORD='second'\n")
+            self.assertEqual(env.stat().st_mode & 0o777, 0o600)
+            receipt = env.parent / (".adminnginx-" + "a" * 32 + ".json")
+            self.assertEqual(json.loads(receipt.read_text())["env_sha256"],
+                             hashlib.sha256(env.read_bytes()).hexdigest())
 
 
 class GithubTests(SimpleTestCase):

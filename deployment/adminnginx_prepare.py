@@ -35,26 +35,28 @@ try:
     project.mkdir(parents=True, exist_ok=True)
 except OSError:
     sys.exit(73)
-env = project / '.env'
-try:
-    if env.is_symlink():
+def write_atomic(path, content):
+    if path.is_symlink():
         raise OSError()
-    if not env.exists():
-        fd, name = tempfile.mkstemp(prefix='.env-', dir=project)
+    with tempfile.NamedTemporaryFile(dir=project, prefix='.adminnginx-tmp-', delete=False) as output:
+        temporary = pathlib.Path(output.name)
         try:
-            with os.fdopen(fd, 'w') as output:
-                output.write(payload['content'])
-            # Atomic create without overwriting an existing configuration.
-            os.link(name, env)
+            output.write(content)
+            output.flush()
+            os.replace(temporary, path)
         finally:
-            os.unlink(name)
+            temporary.unlink(missing_ok=True)
+
+env = project / '.env'
+content = payload['content'].encode('utf-8')
+try:
+    write_atomic(env, content)
 except OSError:
     sys.exit(74)
 try:
     receipt = project / ('.adminnginx-' + payload['request_id'] + '.json')
-    digest = hashlib.sha256(env.read_bytes()).hexdigest()
-    with receipt.open('x') as output:
-        json.dump({'env_sha256': digest}, output)
+    digest = hashlib.sha256(content).hexdigest()
+    write_atomic(receipt, json.dumps({'env_sha256': digest}).encode('utf-8'))
 except OSError:
     sys.exit(75)
 '''
