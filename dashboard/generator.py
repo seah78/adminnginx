@@ -586,6 +586,7 @@ def list_vhosts() -> list[dict]:
                 "domains": domains,
                 "primary_domain": domains[0] if domains else "Non détecté",
                 "container_name": extract_proxy_container(content),
+                "content": content,
             }
         )
 

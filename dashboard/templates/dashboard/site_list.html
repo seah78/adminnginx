@@ -33,6 +33,7 @@ Inventaire des fichiers vhost détectés dans la configuration Nginx.
           <th>Fichier</th>
           <th>Container</th>
           <th>Statut</th>
+          <th>Actions</th>
         </tr>
       </thead>
 
@@ -52,6 +53,14 @@ Inventaire des fichiers vhost détectés dans la configuration Nginx.
             <td><code>{{ vhost.file }}</code></td>
             <td>{{ vhost.container_name|default:"Non détecté" }}</td>
             <td><span class="badge badge-green">Détecté</span></td>
+            <td>
+              {% if vhost.can_update_image %}
+              <form method="post" action="{% url 'site_update_image' vhost.file %}">
+                {% csrf_token %}
+                <button class="button" type="submit">Mettre à jour l’image</button>
+              </form>
+              {% endif %}
+            </td>
           </tr>
         {% endfor %}
       </tbody>

@@ -97,6 +97,8 @@ def site_create(request):
 @login_required
 def site_list(request):
     vhosts = list_vhosts()
+    for vhost in vhosts:
+        vhost["can_update_image"] = image_site(vhost) is not None
 
     return render(
         request,
