@@ -30,6 +30,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         netcat-openbsd \
         curl \
+        openssl \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt /app/

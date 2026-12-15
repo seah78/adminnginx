@@ -538,6 +538,25 @@ ce même serveur. L'accès GHCR, PostgreSQL, le réseau `internal_network` et le
 média restent des prérequis. `localhost` dans un conteneur désigne ce conteneur,
 pas PostgreSQL sur l'hôte.
 
+### Provisionnement centralisé sans SSH
+
+Dans le formulaire, cocher **Écrire le .env localement via AdminNginx** pour
+les dépôts qui fournissent le workflow `adminnginx-central-provision.yml`.
+Copier ce workflow et `adminnginx_encrypt.py` depuis `deployment/` vers
+`.github/workflows/` et `.github/scripts/` respectivement. Le script
+`adminnginx_prepare.py` doit aussi être présent dans `.github/scripts/`
+pour le rendu des valeurs. Le workflow doit être sur la branche par défaut et
+sur la référence choisie.
+
+Le workflow utilise `ADMINNGINX_ENV_KEYS` et les secrets applicatifs de
+l’environnement sélectionné. Il publie l’image et transmet uniquement une
+archive chiffrée pour la clé temporaire de cette demande. AdminNginx récupère
+l’archive du run, déchiffre son contenu et remplace localement
+`/opt/<nom-du-dépôt>/.env` avec les permissions `0600`. Aucun secret SSH n’est
+requis pour ce mode. Le jeton GitHub existant couvre le téléchargement de
+l’archive avec la permission Actions. L’authentification Docker pour GHCR
+reste nécessaire pour les images privées.
+
 ### Déroulement et préservation des sites
 
 1. Le workflow crée `/opt/<dépôt>` si nécessaire. Il remplace `.env` atomiquement à

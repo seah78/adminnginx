@@ -249,3 +249,55 @@ class FailureBoundaryTests(SimpleTestCase):
             with self.assertRaisesRegex(RuntimeError, "Identifiant déjà utilisé"):
                 exec(SCRIPT, {})
         user._default_manager.create_superuser.assert_not_called()
+
+
+class CentralConfigurationTests(SimpleTestCase):
+    def test_artifact_round_trip_and_failed_decryption_preserves_environment(self):
+        import io
+        import shutil
+        import subprocess
+        import sys
+        import zipfile
+        from .github_configuration import generate_recipient, install_configuration
+
+        if not shutil.which("openssl"):
+            self.skipTest("OpenSSL unavailable")
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            project = directory / "project"
+            certificate = generate_recipient(directory)
+            artifact = directory / "configuration.cms"
+            subprocess.run(
+                [sys.executable, "deployment/adminnginx_encrypt.py"],
+                env={**os.environ, "ADMINNGINX_RECIPIENT": certificate,
+                     "ADMINNGINX_ENCRYPTED_PATH": str(artifact),
+                     "DEPLOY_SECRETS": '{"TEST_PASSWORD":"secret-value"}',
+                     "DEPLOY_VARS": '{"ADMINNGINX_ENV_KEYS":"[\\"TEST_PASSWORD\\"]"}'},
+                check=True, capture_output=True,
+            )
+            request_id = "a" * 32
+            api = MagicMock(return_value={
+                "artifacts": [{"id": 42, "name": f"adminnginx-env-{request_id}"}],
+            })
+
+            def download(encrypted):
+                archive = io.BytesIO()
+                with zipfile.ZipFile(archive, "w") as bundle:
+                    bundle.writestr("configuration.cms", encrypted)
+                response = MagicMock(ok=True)
+                response.__enter__.return_value = response
+                response.iter_content.return_value = [archive.getvalue()]
+                return response
+
+            base = "https://api.github.com/repos/owner/project"
+            encrypted = artifact.read_bytes()
+            with patch("dashboard.github_configuration.requests.get", return_value=download(encrypted)):
+                install_configuration(base, {}, 123, request_id, directory, project, api)
+            env = project / ".env"
+            self.assertEqual(env.read_text(), 'TEST_PASSWORD="secret-value"\n')
+            self.assertEqual(env.stat().st_mode & 0o777, 0o600)
+            corrupt = encrypted[:-1] + bytes([encrypted[-1] ^ 1])
+            with patch("dashboard.github_configuration.requests.get", return_value=download(corrupt)):
+                with self.assertRaisesRegex(RuntimeError, "déchiffrer"):
+                    install_configuration(base, {}, 123, request_id, directory, project, api)
+            self.assertEqual(env.read_text(), 'TEST_PASSWORD="secret-value"\n')

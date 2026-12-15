@@ -15,6 +15,11 @@ class SiteProvisionForm(forms.Form):
                  ("existing", "Utiliser la configuration et l’image existantes")],
         initial="github",
     )
+    github_local_env = forms.BooleanField(
+        label="Écrire le .env localement via AdminNginx",
+        required=False,
+        help_text="Mode GitHub centralisé. Le dépôt doit fournir le workflow adminnginx-central-provision.yml.",
+    )
     github_environment = forms.CharField(
         label="Environnement GitHub", required=False,
         help_text="Nom exact dans Settings → Environments (ex. production).",

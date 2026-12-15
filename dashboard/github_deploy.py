@@ -1,21 +1,36 @@
-"""Dispatch a secret-aware workflow; never retrieve or log secret values."""
+"""Dispatch and follow GitHub provisioning workflows."""
 import hashlib
 import json
 import os
+from pathlib import Path
+import subprocess
+import tempfile
 import time
 import uuid
 from urllib.parse import quote
 
 import requests
 
+from .github_configuration import generate_recipient, install_configuration
+
 
 def prepare_github_project(data, project_dir):
+    if not data.get("github_local_env"):
+        return run_github_provision(data, project_dir)
+    try:
+        with tempfile.TemporaryDirectory(prefix="adminnginx-recipient-") as directory:
+            return run_github_provision(data, project_dir, Path(directory))
+    except (OSError, subprocess.TimeoutExpired):
+        return False, "Impossible de préparer la clé temporaire. Vérifiez OpenSSL et l’espace temporaire."
+
+
+def run_github_provision(data, project_dir, recipient_dir=None):
     token = os.environ.get("ADMINNGINX_GITHUB_TOKEN")
     if not token:
         return False, "Configurez ADMINNGINX_GITHUB_TOKEN (Actions lecture/écriture sur le dépôt)."
     request_id = uuid.uuid4().hex
     base = f"https://api.github.com/repos/{data['github_repo']}"
-    workflow = "adminnginx-provision.yml"
+    workflow = "adminnginx-central-provision.yml" if recipient_dir else "adminnginx-provision.yml"
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
 
     def api(method, path, operation, missing="Vérifiez les droits du jeton.", **kwargs):
@@ -43,11 +58,14 @@ def prepare_github_project(data, project_dir):
         api("GET", f"/environments/{environment}", "Accès à l'environnement GitHub",
             "Vérifiez le nom dans Settings → Environments et les droits de lecture du jeton.")
         api("GET", f"/actions/workflows/{workflow}", "Recherche du workflow de provisionnement",
-            "Vérifiez que .github/workflows/adminnginx-provision.yml est sur la branche par défaut.")
+            f"Vérifiez que .github/workflows/{workflow} est sur la branche par défaut.")
+        inputs = {"environment": data["github_environment"], "request_id": request_id}
+        if recipient_dir:
+            inputs["recipient"] = generate_recipient(recipient_dir)
         dispatch = api("POST", f"/actions/workflows/{workflow}/dispatches", "Déclenchement du workflow",
                        "Vérifiez la référence choisie et la permission Actions : lecture/écriture.", json={
             "ref": data.get("github_ref") or "main",
-            "inputs": {"environment": data["github_environment"], "request_id": request_id},
+            "inputs": inputs,
         })
         deadline = time.monotonic() + int(os.getenv("ADMINNGINX_BUILD_TIMEOUT", "1800"))
         run_id = dispatch.get("workflow_run_id")
@@ -69,28 +87,33 @@ def prepare_github_project(data, project_dir):
                     except (RuntimeError, ValueError):
                         detail = ""
                     return False, f"Workflow GitHub terminé ({run.get('conclusion', 'échec')}). {detail} {run_url}".strip()
-                receipt = project_dir / f".adminnginx-{request_id}.json"
-                if not receipt.is_file() or not (project_dir / ".env").is_file():
-                    return False, "Workflow terminé mais .env/reçu absent ici : vérifiez le serveur de l’environnement GitHub."
-                metadata = json.loads(receipt.read_text())
-                digest = hashlib.sha256((project_dir / ".env").read_bytes()).hexdigest()
-                if metadata.get("env_sha256") != digest:
-                    return False, "Le .env a changé depuis sa préparation. Relancez l’ajout."
+                if recipient_dir:
+                    install_configuration(base, headers, run_id, request_id, recipient_dir, project_dir, api)
+                else:
+                    receipt = project_dir / f".adminnginx-{request_id}.json"
+                    if not receipt.is_file() or not (project_dir / ".env").is_file():
+                        return False, "Workflow terminé mais .env/reçu absent ici : vérifiez le serveur de l’environnement GitHub."
+                    metadata = json.loads(receipt.read_text())
+                    digest = hashlib.sha256((project_dir / ".env").read_bytes()).hexdigest()
+                    if metadata.get("env_sha256") != digest:
+                        return False, "Le .env a changé depuis sa préparation. Relancez l’ajout."
+                    receipt.unlink()
                 data["ghcr_image"] = f"ghcr.io/{data['github_repo'].lower()}:provision-{request_id}"
-                receipt.unlink()
                 return True, f"Configuration prête et image construite : {run.get('html_url', '')}"
             time.sleep(5)
         return False, "Délai GitHub dépassé. Vérifiez les validations de l’environnement et le workflow avant de relancer."
     except RuntimeError as error:
         return False, str(error)
     except OSError:
-        return False, "Impossible de lire le .env ou le reçu sur le montage /opt. Vérifiez les permissions."
+        return False, "Impossible d’accéder au .env ou au reçu sur le montage /opt. Vérifiez les permissions."
     except ValueError:
         return False, "Réponse GitHub, reçu de provisionnement ou délai configuré invalide."
 
 
 def workflow_failure_detail(payload):
     messages = {
+        "Chiffrer la configuration": "Chiffrement du .env en échec. Vérifiez ADMINNGINX_ENV_KEYS et les valeurs de l’environnement GitHub.",
+        "Publier la configuration chiffrée": "Publication de la configuration chiffrée en échec.",
         "Run actions/checkout@v4": "Récupération du code en échec. Vérifiez la référence et l’accès au dépôt.",
         "Préparer la configuration sur le serveur": "Préparation du .env en échec. Ouvrez cette étape dans GitHub Actions pour le diagnostic SSH ou configuration.",
         "Nom de l’image": "Le nom ou le tag de l’image n’a pas pu être déterminé.",
