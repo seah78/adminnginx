@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -87,7 +88,12 @@ def run_github_provision(data, project_dir, recipient_dir=None):
                     except (RuntimeError, ValueError):
                         detail = ""
                     return False, f"Workflow GitHub terminé ({run.get('conclusion', 'échec')}). {detail} {run_url}".strip()
+                image_tag = f"provision-{request_id}"
                 if recipient_dir:
+                    sha = run.get("head_sha", "")
+                    if not re.fullmatch(r"[a-f0-9]{40}", sha):
+                        return False, "GitHub n’a pas fourni le commit de l’image à déployer."
+                    image_tag = f"sha-{sha}"
                     install_configuration(base, headers, run_id, request_id, recipient_dir, project_dir, api)
                 else:
                     receipt = project_dir / f".adminnginx-{request_id}.json"
@@ -98,8 +104,8 @@ def run_github_provision(data, project_dir, recipient_dir=None):
                     if metadata.get("env_sha256") != digest:
                         return False, "Le .env a changé depuis sa préparation. Relancez l’ajout."
                     receipt.unlink()
-                data["ghcr_image"] = f"ghcr.io/{data['github_repo'].lower()}:provision-{request_id}"
-                return True, f"Configuration prête et image construite : {run.get('html_url', '')}"
+                data["ghcr_image"] = f"ghcr.io/{data['github_repo'].lower()}:{image_tag}"
+                return True, f"Configuration prête et image sélectionnée : {run.get('html_url', '')}"
             time.sleep(5)
         return False, "Délai GitHub dépassé. Vérifiez les validations de l’environnement et le workflow avant de relancer."
     except RuntimeError as error:
@@ -112,6 +118,7 @@ def run_github_provision(data, project_dir, recipient_dir=None):
 
 def workflow_failure_detail(payload):
     messages = {
+        "Vérifier l’image publiée": "Image du commit indisponible sur GHCR. Vérifiez que le workflow déclenché par le push a publié l’image et que GitHub Actions peut lire le paquet.",
         "Chiffrer la configuration": "Chiffrement du .env en échec. Vérifiez ADMINNGINX_ENV_KEYS et les valeurs de l’environnement GitHub.",
         "Publier la configuration chiffrée": "Publication de la configuration chiffrée en échec.",
         "Run actions/checkout@v4": "Récupération du code en échec. Vérifiez la référence et l’accès au dépôt.",

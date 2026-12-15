@@ -9,6 +9,7 @@ from django_otp.plugins.otp_totp.models import TOTPDevice
 from django.contrib.auth.decorators import login_required
 from django.http import JsonResponse
 from django.shortcuts import render, redirect
+from django.views.decorators.http import require_POST
 
 from .forms import (
     SiteProvisionForm,
@@ -27,6 +28,7 @@ from .generator import (
     nginx_reload,
 )
 
+from .image_update import image_site, update_image_live
 from .diagnostics import run_domain_diagnostics
 from .operation_store import create_operation, get_operation
 from .provisioner import provision_site_live, delete_site_live
@@ -133,8 +135,21 @@ def site_detail(request, filename):
         {
             "vhost": vhost,
             "diagnostics": diagnostics,
+            "can_update_image": image_site(vhost) is not None,
         },
     )
+
+
+@login_required
+@require_POST
+def site_update_image(request, filename):
+    vhost = get_vhost_detail(filename)
+    if vhost is None or image_site(vhost) is None:
+        messages.error(request, "Ce site ne dispose pas d’une image publiée compatible.")
+        return redirect("site_detail", filename=filename)
+    operation_id = create_operation("update_image")
+    threading.Thread(target=update_image_live, args=(filename, operation_id), daemon=True).start()
+    return redirect("operation_progress", operation_id=operation_id)
 
 
 @login_required
@@ -201,6 +216,7 @@ def site_delete(request, filename):
 
 
 @login_required
+@require_POST
 def nginx_test_view(request, filename):
     success, output = nginx_test()
 
@@ -213,6 +229,7 @@ def nginx_test_view(request, filename):
 
 
 @login_required
+@require_POST
 def nginx_reload_view(request, filename):
     success, output = nginx_reload()
 

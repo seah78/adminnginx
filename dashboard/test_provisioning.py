@@ -252,6 +252,24 @@ class FailureBoundaryTests(SimpleTestCase):
 
 
 class CentralConfigurationTests(SimpleTestCase):
+    @patch.dict(os.environ, {"ADMINNGINX_GITHUB_TOKEN": "private-token"})
+    @patch("dashboard.github_deploy.install_configuration")
+    @patch("dashboard.github_deploy.generate_recipient", return_value="public-certificate")
+    @patch("dashboard.github_deploy.requests.request")
+    def test_central_provision_reuses_published_commit_image(self, request, recipient, install):
+        sha = "b" * 40
+        bodies = [{}, {}, {}, {"workflow_run_id": 123},
+                  {"status": "completed", "conclusion": "success", "head_sha": sha}]
+        request.side_effect = [
+            MagicMock(ok=True, content=b"json", **{"json.return_value": body})
+            for body in bodies
+        ]
+        data = {"github_repo": "owner/ASTRA", "github_environment": "production",
+                "github_local_env": True}
+        self.assertTrue(prepare_github_project(data, Path("/unused"))[0])
+        self.assertEqual(data["ghcr_image"], f"ghcr.io/owner/astra:sha-{sha}")
+        install.assert_called_once()
+
     def test_artifact_round_trip_and_failed_decryption_preserves_environment(self):
         import io
         import shutil
@@ -301,3 +319,87 @@ class CentralConfigurationTests(SimpleTestCase):
                 with self.assertRaisesRegex(RuntimeError, "déchiffrer"):
                     install_configuration(base, {}, 123, request_id, directory, project, api)
             self.assertEqual(env.read_text(), 'TEST_PASSWORD="secret-value"\n')
+
+
+class ImageUpdateTests(SimpleTestCase):
+    @patch.dict(os.environ, {"ADMINNGINX_GITHUB_TOKEN": "private-token"})
+    @patch("dashboard.image_update.requests.get")
+    def test_selects_latest_successful_push_image(self, get):
+        from .image_update import latest_published_image
+
+        get.return_value.json.return_value = {"workflow_runs": [{"head_sha": "b" * 40}]}
+        self.assertEqual(latest_published_image("seah78/astra"), (True, "ghcr.io/seah78/astra:sha-" + "b" * 40))
+        self.assertEqual(get.call_args.kwargs["params"]["branch"], "main")
+
+    def test_failed_image_restores_compose_override_without_touching_env(self):
+        from .image_update import deploy_image_update
+
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root) / "ASTRA"
+            directory.mkdir()
+            env = directory / ".env"
+            env.write_text("PASSWORD=unchanged")
+            override = directory / ".adminnginx-image.json"
+            override.write_text("original")
+            data = {"project_name": "ASTRA", "ghcr_image": "old-image"}
+
+            def compose(path, image_data, **kwargs):
+                if image_data["ghcr_image"] == "new-image":
+                    override.write_text("candidate")
+                    return False, "pull refused"
+                self.assertEqual(override.read_text(), "original")
+                return True, ""
+
+            with patch("dashboard.generator.HOST_OPT_DIR", Path(root)), \
+                 patch("dashboard.generator.run_application_compose", side_effect=compose), \
+                 patch("dashboard.generator.verify_application_container", return_value=(True, "")), \
+                 patch("dashboard.generator.nginx_reload", return_value=(True, "")):
+                success, message = deploy_image_update(data, "new-image")
+            self.assertFalse(success)
+            self.assertIn("Image précédente restaurée", message)
+            self.assertEqual(env.read_text(), "PASSWORD=unchanged")
+
+
+class TrustedHomeTests(SimpleTestCase):
+    @patch.dict(os.environ, {"ADMINNGINX_TRUSTED_PROXY_IP": "172.20.0.2",
+                             "ADMINNGINX_HOME_NETWORKS": "203.0.113.42/32,2001:db8:1::/64"})
+    def test_requires_exact_proxy_and_a_single_allowed_client_address(self):
+        from django.test import RequestFactory
+        from .middleware import is_trusted_home_request
+
+        for peer, address, trusted in [
+            ("172.20.0.2", "203.0.113.42", True),
+            ("172.20.0.2", "2001:db8:1::5", True),
+            ("172.20.0.2", "203.0.113.43", False),
+            ("172.20.0.3", "203.0.113.42", False),
+            ("172.20.0.2", "203.0.113.42, 203.0.113.43", False),
+        ]:
+            with self.subTest(peer=peer, address=address):
+                request = RequestFactory().get(
+                    "/", REMOTE_ADDR=peer, HTTP_X_ADMINNGINX_CLIENT_IP=address,
+                )
+                self.assertEqual(is_trusted_home_request(request), trusted)
+
+    @patch.dict(os.environ, {"ADMINNGINX_HOME_USER": "admin"})
+    @patch("dashboard.middleware.is_trusted_home_request", return_value=True)
+    @patch("dashboard.middleware.get_user_model")
+    @patch("dashboard.middleware.TOTPDevice.objects.filter")
+    def test_home_identity_is_request_local_and_does_not_apply_to_security(self, devices, model, trusted):
+        from django.contrib.auth.models import AnonymousUser
+        from django.test import RequestFactory
+        from .middleware import TrustedHomeMiddleware
+
+        model.return_value.USERNAME_FIELD = "username"
+        user = model.return_value.objects.filter.return_value.first.return_value
+        devices.return_value.exists.return_value = True
+        middleware = TrustedHomeMiddleware(lambda request: request.user)
+        request = RequestFactory().get("/")
+        request.user = AnonymousUser()
+        request.session = {}
+        self.assertIs(middleware(request), user)
+        self.assertEqual(request.session, {})
+
+        security_request = RequestFactory().get("/security/")
+        security_request.user = AnonymousUser()
+        self.assertIs(middleware(security_request), security_request.user)
+        self.assertFalse(security_request.user.is_authenticated)

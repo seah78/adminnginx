@@ -239,6 +239,9 @@ networks:
 def run_application_compose(
     compose_path: Path,
     data: dict,
+    *,
+    write_image_override: bool = True,
+    service_only: bool = False,
 ) -> tuple[bool, str]:
     """Run the generated Compose project through the mounted Docker socket."""
     try:
@@ -263,9 +266,10 @@ def run_application_compose(
                 return False, "Validation du fichier Compose impossible. " + safe_compose_failure(services.stderr, services.returncode)
             if data["project_name"] not in services.stdout.splitlines():
                 return False, "Le Compose existant doit déclarer un service portant le nom du dépôt."
-            override_path.write_text(json.dumps({"services": {data["project_name"]: {
-                "image": data["ghcr_image"], "env_file": [".env"]
-            }}}))
+            if write_image_override:
+                override_path.write_text(json.dumps({"services": {data["project_name"]: {
+                    "image": data["ghcr_image"], "env_file": [".env"]
+                }}}))
             overrides = ["-f", str(override_path)]
 
         result = subprocess.run(
@@ -281,6 +285,7 @@ def run_application_compose(
                 "-d",
                 "--pull",
                 "always",
+                *(["--no-deps", data["project_name"]] if service_only else []),
             ],
             capture_output=True,
             text=True,

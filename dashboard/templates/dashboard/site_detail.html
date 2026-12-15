@@ -11,13 +11,21 @@ Lecture du fichier de configuration Nginx détecté.
 
 {% block page_actions %}
 {% if vhost %}
-<a class="button" href="{% url 'nginx_test' vhost.file %}">
-  Tester Nginx
-</a>
+{% if can_update_image %}
+<form method="post" action="{% url 'site_update_image' vhost.file %}">
+  {% csrf_token %}
+  <button class="button" type="submit">Mettre à jour l’image</button>
+</form>
+{% endif %}
+<form method="post" action="{% url 'nginx_test' vhost.file %}">
+  {% csrf_token %}
+  <button class="button" type="submit">Tester Nginx</button>
+</form>
 
-<a class="button" href="{% url 'nginx_reload' vhost.file %}">
-  Recharger Nginx
-</a>
+<form method="post" action="{% url 'nginx_reload' vhost.file %}">
+  {% csrf_token %}
+  <button class="button" type="submit">Recharger Nginx</button>
+</form>
 
 <a class="button" href="{% url 'site_edit' vhost.file %}">
   Modifier

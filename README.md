@@ -549,7 +549,8 @@ pour le rendu des valeurs. Le workflow doit être sur la branche par défaut et
 sur la référence choisie.
 
 Le workflow utilise `ADMINNGINX_ENV_KEYS` et les secrets applicatifs de
-l’environnement sélectionné. Il publie l’image et transmet uniquement une
+l’environnement sélectionné. Il vérifie l’image `sha-<commit>` déjà publiée sur GHCR par le
+workflow de build du dépôt et transmet uniquement une
 archive chiffrée pour la clé temporaire de cette demande. AdminNginx récupère
 l’archive du run, déchiffre son contenu et remplace localement
 `/opt/<nom-du-dépôt>/.env` avec les permissions `0600`. Aucun secret SSH n’est
@@ -597,3 +598,49 @@ Pour appliquer une modification de configuration GitHub, relancer le
 provisionnement depuis AdminNginx. Le `.env` est reconstruit intégralement à
 partir de `ADMINNGINX_ENV_KEYS` : inclure toutes les clés requises par le site.
 Une modification des secrets GitHub seule ne déclenche pas de déploiement.
+
+## Mettre à jour l’image depuis une fiche de site
+
+Le bouton **Mettre à jour l’image** apparaît pour les sites déjà provisionnés
+avec une image GHCR `sha-<commit>`, un fichier Compose et sa surcharge
+AdminNginx. Il sélectionne le dernier push réussi sur `main` du workflow
+`deploy.yml`, puis récupère et démarre son image. Ce workflow doit publier le
+tag `sha-<commit>` sur GHCR. Le bouton ne déclenche aucun workflow et ne
+régénère ni le `.env` ni le vhost. En cas d’échec, AdminNginx tente de
+redémarrer l’image précédente.
+
+## Accès de confiance depuis le domicile
+
+Ce mode est désactivé par défaut. Dans le bloc HTTPS du vhost **AdminNginx**,
+ajouter dans la location qui transmet à Django :
+
+```nginx
+proxy_set_header X-AdminNginx-Client-IP $remote_addr;
+```
+
+Nginx doit écraser cet en-tête et utiliser l’adresse du client telle qu’il la
+voit. N’exposez pas directement le port Django sur Internet. Dans
+`/opt/adminnginx/.env`, ajouter :
+
+```dotenv
+ADMINNGINX_HOME_USER=nom_du_superutilisateur
+ADMINNGINX_HOME_NETWORKS=203.0.113.42/32
+ADMINNGINX_TRUSTED_PROXY_IP=172.20.0.2
+```
+
+Remplacer les adresses d’exemple. Utiliser l’IP publique du domicile, avec
+`/32` pour une IPv4 ou `/128` pour une IPv6. Plusieurs adresses ou réseaux
+peuvent être indiqués séparés par des virgules. L’adresse du proxy est son IP
+Docker stable et réservée à Nginx sur le réseau partagé avec AdminNginx.
+Vérifier l’adresse réelle du conteneur :
+
+```bash
+docker inspect --format '{{with index .NetworkSettings.Networks "internal_network"}}{{.IPAddress}}{{end}}' nginx_proxy
+```
+
+Le compte doit être un superutilisateur actif avec un code TOTP déjà
+configuré. Valider et recharger Nginx, puis recréer AdminNginx pour charger
+son `.env`. Le raccourci s’applique requête par requête et ne crée pas de
+session. La connexion et le contrôle 2FA habituels restent en place depuis
+l’extérieur. Les pages de sécurité et l’administration Django utilisent
+toujours le parcours d’authentification normal.

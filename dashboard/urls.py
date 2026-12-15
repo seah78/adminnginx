@@ -5,6 +5,7 @@ from .views import (
     site_create,
     site_list,
     site_detail,
+    site_update_image,
     site_edit,
     site_delete,
     nginx_test_view,
@@ -26,6 +27,7 @@ urlpatterns = [
 
     path("sites/", site_list, name="site_list"),
     path("sites/new/", site_create, name="site_create"),
+    path("sites/<str:filename>/update-image/", site_update_image, name="site_update_image"),
     path("sites/<str:filename>/edit/", site_edit, name="site_edit"),
     path("sites/<str:filename>/delete/", site_delete, name="site_delete"),
     path("sites/<str:filename>/nginx-test/", nginx_test_view, name="nginx_test"),
