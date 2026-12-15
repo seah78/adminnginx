@@ -59,6 +59,8 @@ Inventaire des fichiers vhost détectés dans la configuration Nginx.
                 {% csrf_token %}
                 <button class="button" type="submit">Mettre à jour l’image</button>
               </form>
+              {% else %}
+              <span class="muted">Mise à jour indisponible</span>
               {% endif %}
             </td>
           </tr>

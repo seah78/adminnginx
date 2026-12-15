@@ -602,7 +602,7 @@ Une modification des secrets GitHub seule ne déclenche pas de déploiement.
 ## Mettre à jour l’image depuis une fiche de site
 
 Le bouton **Mettre à jour l’image** apparaît pour les sites déjà provisionnés
-avec une image GHCR `sha-<commit>`, un fichier Compose et sa surcharge
+avec une image GHCR `sha-<commit>` ou `provision-<identifiant>`, un fichier Compose et sa surcharge
 AdminNginx. Il sélectionne le dernier push réussi sur `main` du workflow
 `deploy.yml`, puis récupère et démarre son image. Ce workflow doit publier le
 tag `sha-<commit>` sur GHCR. Le bouton ne déclenche aucun workflow et ne

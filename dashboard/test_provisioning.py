@@ -322,6 +322,22 @@ class CentralConfigurationTests(SimpleTestCase):
 
 
 class ImageUpdateTests(SimpleTestCase):
+    def test_existing_provision_tag_is_eligible_for_first_image_update(self):
+        from .image_update import image_site
+
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root) / "ASTRA"
+            directory.mkdir()
+            (directory / ".env").touch()
+            (directory / "docker-compose.prod.yml").touch()
+            image = "ghcr.io/seah78/astra:provision-" + "a" * 32
+            (directory / ".adminnginx-image.json").write_text(json.dumps({
+                "services": {"ASTRA": {"image": image}},
+            }))
+            vhost = {"container_name": "ASTRA", "content": "proxy_pass http://ASTRA:8000;"}
+            with patch("dashboard.generator.HOST_OPT_DIR", Path(root)):
+                self.assertEqual(image_site(vhost)["ghcr_image"], image)
+
     @patch.dict(os.environ, {"ADMINNGINX_GITHUB_TOKEN": "private-token"})
     @patch("dashboard.image_update.requests.get")
     def test_selects_latest_successful_push_image(self, get):

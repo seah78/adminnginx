@@ -33,7 +33,7 @@ def image_site(vhost):
     except (OSError, ValueError, KeyError, TypeError):
         return None
     if not isinstance(image, str) or not re.fullmatch(
-        r"ghcr\.io/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9_.-]*:sha-[a-f0-9]{40}", image
+        r"ghcr\.io/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9_.-]*:(?:sha-[a-f0-9]{40}|provision-[a-f0-9]{32})", image
     ):
         return None
     repository = image.removeprefix("ghcr.io/").split(":", 1)[0]
