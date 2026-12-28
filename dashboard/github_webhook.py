@@ -16,6 +16,10 @@ from .operation_store import create_operation
 
 SITES = {
     "astra": ("seah78/astra", "astra.seah.ovh.conf", "ADMINNGINX_ASTRA_WEBHOOK_SECRET"),
+    "cvportfolio": (
+        "seah78/cvportfolio", "sebastien.herlant.fr.conf",
+        "ADMINNGINX_CVPORTFOLIO_WEBHOOK_SECRET",
+    ),
     "star-seah-tizen": (
         "seah78/star-seah-tizen", "star-seah-tizen.com.conf",
         "ADMINNGINX_STAR_SEAH_TIZEN_WEBHOOK_SECRET",
