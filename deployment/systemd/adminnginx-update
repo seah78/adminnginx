@@ -1,0 +1,40 @@
+#!/bin/bash
+set -euo pipefail
+
+cd /opt/adminnginx
+pending=data/adminnginx-update.pending
+working=data/adminnginx-update.processing
+[ -f "$pending" ] || exit 0
+mv -f -- "$pending" "$working"
+trap 'unlink "$working"' EXIT
+
+read -r revision < "$working"
+[[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+image="ghcr.io/seah78/adminnginx:sha-$revision"
+previous=$(docker inspect --format '{{.Image}}' adminnginx)
+export ADMINNGINX_DEPLOYMENT_NAME
+ADMINNGINX_DEPLOYMENT_NAME=$(docker exec adminnginx printenv ADMINNGINX_DEPLOYMENT_NAME)
+compose=(docker compose -f docker-compose.prod.yml)
+
+ADMINNGINX_IMAGE="$image" "${compose[@]}" pull adminnginx
+target=$(docker image inspect --format '{{.Id}}' "$image")
+if [ "$target" = "$previous" ]; then
+    echo "AdminNginx utilise déjà $image"
+    exit 0
+fi
+
+docker tag "$previous" adminnginx-local:rollback
+if ADMINNGINX_IMAGE="$image" "${compose[@]}" up -d --no-deps --force-recreate --pull never adminnginx; then
+    for attempt in {1..30}; do
+        if [ "$(docker inspect --format '{{.Image}}' adminnginx)" = "$target" ] &&
+            docker exec adminnginx curl -fsS http://127.0.0.1:8000/version/ \
+                -H 'Host: adminnginx.seah.ovh' -H 'X-Forwarded-Proto: https' >/dev/null 2>&1; then
+            echo "AdminNginx déployé : $image"
+            exit 0
+        fi
+        sleep 2
+    done
+fi
+echo "Démarrage en échec, restauration de l’image précédente." >&2
+ADMINNGINX_IMAGE=adminnginx-local:rollback "${compose[@]}" up -d --no-deps --force-recreate --pull never adminnginx
+exit 1

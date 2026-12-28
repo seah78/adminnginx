@@ -1,0 +1,9 @@
+[Unit]
+Description=Déployer l’image AdminNginx signalée par GitHub
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/adminnginx-update
+TimeoutStartSec=10min
