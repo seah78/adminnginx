@@ -2,6 +2,7 @@
 import hmac
 import json
 import os
+import re
 import threading
 
 from django.http import JsonResponse
@@ -53,6 +54,10 @@ def github_workflow_webhook(request):
     if not eligible:
         return JsonResponse({"status": "ignored"})
 
+    sha = run.get("head_sha", "")
+    if not isinstance(sha, str) or not re.fullmatch(r"[a-f0-9]{40}", sha):
+        return JsonResponse({"status": "invalid_commit"}, status=400)
+
     vhost = generator.get_vhost_detail(VHOST)
     data = image_site(vhost) if vhost else None
     if not data or data["github_repo"] != REPOSITORY:
@@ -62,7 +67,7 @@ def github_workflow_webhook(request):
     threading.Thread(
         target=update_image_live,
         args=(VHOST, operation_id),
-        kwargs={"expected_repository": REPOSITORY},
+        kwargs={"expected_repository": REPOSITORY, "expected_sha": sha},
         daemon=True,
     ).start()
     return JsonResponse({"status": "accepted", "operation_id": operation_id}, status=202)

@@ -101,7 +101,27 @@ def deploy_image_update(data, image):
     return True, f"Image déployée : {image}"
 
 
-def update_image_live(filename, operation_id, *, expected_repository=None):
+def webhook_image(repository, sha):
+    token = os.environ.get("ADMINNGINX_GITHUB_TOKEN")
+    if not token:
+        return False, "ADMINNGINX_GITHUB_TOKEN est absent."
+    try:
+        response = requests.get(
+            f"https://api.github.com/repos/{repository}/git/ref/heads/main",
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
+            timeout=20,
+        )
+        if not response.ok:
+            return False, f"Vérification de main refusée (GitHub HTTP {response.status_code})."
+        head = response.json().get("object", {}).get("sha")
+    except (requests.RequestException, ValueError):
+        return False, "Impossible de vérifier le commit actuel de main."
+    if head != sha:
+        return False, "Le commit signalé n’est plus en tête de main. Image écartée."
+    return True, f"ghcr.io/{repository}:sha-{sha}"
+
+
+def update_image_live(filename, operation_id, *, expected_repository=None, expected_sha=None):
     success = False
     try:
         with (generator.HOST_OPT_DIR / ".adminnginx-provision.lock").open("a") as lock:
@@ -115,12 +135,16 @@ def update_image_live(filename, operation_id, *, expected_repository=None):
 
             selected = []
             def lookup():
-                found, output = latest_published_image(data["github_repo"])
+                if expected_sha:
+                    found, output = webhook_image(data["github_repo"], expected_sha)
+                else:
+                    found, output = latest_published_image(data["github_repo"])
                 if found:
                     selected.append(output)
                 return found, output
 
-            if not run_live_step(operation_id, "Recherche de la dernière image publiée", lookup):
+            step = "Vérification de l’image du webhook" if expected_sha else "Recherche de la dernière image publiée"
+            if not run_live_step(operation_id, step, lookup):
                 return
             image = selected[0]
             if image == data["ghcr_image"]:

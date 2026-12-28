@@ -435,7 +435,7 @@ class AstraWebhookTests(SimpleTestCase):
             "action": "completed", "repository": {"full_name": "seah78/ASTRA"},
             "workflow_run": {
                 "path": ".github/workflows/deploy.yml", "head_branch": "main",
-                "event": "push", "conclusion": "success",
+                "event": "push", "conclusion": "success", "head_sha": "a" * 40,
             },
         }
 
@@ -455,5 +455,16 @@ class AstraWebhookTests(SimpleTestCase):
         response = deliver("success", True)
         self.assertEqual(response.status_code, 202)
         self.assertEqual(response.json()["operation_id"], "pilot-operation")
-        self.assertEqual(worker.call_args.kwargs["kwargs"], {"expected_repository": "seah78/astra"})
+        self.assertEqual(worker.call_args.kwargs["kwargs"], {"expected_repository": "seah78/astra", "expected_sha": "a" * 40})
         worker.return_value.start.assert_called_once()
+
+
+    @patch.dict(os.environ, {"ADMINNGINX_GITHUB_TOKEN": "private-token"})
+    @patch("dashboard.image_update.requests.get")
+    def test_exact_webhook_image_requires_current_main_commit(self, get):
+        from .image_update import webhook_image
+
+        sha = "a" * 40
+        get.return_value.json.return_value = {"object": {"sha": sha}}
+        self.assertEqual(webhook_image("seah78/astra", sha), (True, f"ghcr.io/seah78/astra:sha-{sha}"))
+        self.assertFalse(webhook_image("seah78/astra", "b" * 40)[0])
