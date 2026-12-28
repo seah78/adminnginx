@@ -419,3 +419,41 @@ class TrustedHomeTests(SimpleTestCase):
         security_request.user = AnonymousUser()
         self.assertIs(middleware(security_request), security_request.user)
         self.assertFalse(security_request.user.is_authenticated)
+
+
+class AstraWebhookTests(SimpleTestCase):
+    @patch.dict(os.environ, {"ADMINNGINX_ASTRA_WEBHOOK_SECRET": "pilot-secret"})
+    @patch("dashboard.github_webhook.threading.Thread")
+    @patch("dashboard.github_webhook.create_operation", return_value="pilot-operation")
+    @patch("dashboard.github_webhook.image_site", return_value={"github_repo": "seah78/astra"})
+    @patch("dashboard.github_webhook.generator.get_vhost_detail", return_value={"file": "astra.seah.ovh.conf"})
+    def test_only_signed_successful_publication_queues_update(self, vhost, site, operation, worker):
+        import hmac
+        from django.test import Client
+
+        payload = {
+            "action": "completed", "repository": {"full_name": "seah78/ASTRA"},
+            "workflow_run": {
+                "path": ".github/workflows/deploy.yml", "head_branch": "main",
+                "event": "push", "conclusion": "success",
+            },
+        }
+
+        def deliver(conclusion, signed):
+            payload["workflow_run"]["conclusion"] = conclusion
+            body = json.dumps(payload).encode()
+            signature = hmac.digest(b"pilot-secret", body, "sha256").hex()
+            return Client(enforce_csrf_checks=True).post(
+                "/webhooks/github/astra/", body, content_type="application/json",
+                headers={"X-GitHub-Event": "workflow_run",
+                         "X-Hub-Signature-256": f"sha256={signature}" if signed else "invalid"},
+            )
+
+        self.assertEqual(deliver("success", False).status_code, 403)
+        self.assertEqual(deliver("failure", True).json()["status"], "ignored")
+        worker.assert_not_called()
+        response = deliver("success", True)
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.json()["operation_id"], "pilot-operation")
+        self.assertEqual(worker.call_args.kwargs["kwargs"], {"expected_repository": "seah78/astra"})
+        worker.return_value.start.assert_called_once()

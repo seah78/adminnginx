@@ -101,14 +101,15 @@ def deploy_image_update(data, image):
     return True, f"Image déployée : {image}"
 
 
-def update_image_live(filename, operation_id):
+def update_image_live(filename, operation_id, *, expected_repository=None):
     success = False
     try:
         with (generator.HOST_OPT_DIR / ".adminnginx-provision.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            flags = fcntl.LOCK_EX if expected_repository else fcntl.LOCK_EX | fcntl.LOCK_NB
+            fcntl.flock(lock, flags)
             vhost = generator.get_vhost_detail(filename)
             data = image_site(vhost) if vhost else None
-            if data is None:
+            if data is None or (expected_repository and data["github_repo"] != expected_repository):
                 run_live_step(operation_id, "Vérification du site", lambda: (False, "Site non compatible avec la mise à jour par image."))
                 return
 
