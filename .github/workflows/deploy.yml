@@ -77,9 +77,13 @@ jobs:
           port: ${{ secrets.SERVER_PORT }}
           key: ${{ secrets.SERVER_SSH_KEY }}
           script: |
+            set -e
             cd /opt/adminnginx
-            git fetch origin "${{ github.sha }}"
-            git checkout --detach "${{ github.sha }}"
+            if [ -e .git ]; then
+              git fetch origin "${{ github.sha }}"
+              git checkout --detach "${{ github.sha }}"
+            fi
+            test -f docker-compose.prod.yml
             export ADMINNGINX_IMAGE="${{ env.IMAGE_REPOSITORY }}:sha-${{ github.sha }}"
             export ADMINNGINX_DEPLOYMENT_NAME="${{ matrix.environment }}"
             docker compose -f docker-compose.prod.yml pull adminnginx

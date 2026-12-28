@@ -1,9 +1,0 @@
-[Unit]
-Description=Vérifier la file de mise à jour AdminNginx
-
-[Timer]
-OnCalendar=*-*-* *:*:00
-AccuracySec=5s
-
-[Install]
-WantedBy=timers.target
