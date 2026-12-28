@@ -24,7 +24,7 @@ from .views import (
 
 
 urlpatterns = [
-    path("webhooks/github/astra/", github_workflow_webhook, name="github_astra_webhook"),
+    path("webhooks/github/<slug:site>/", github_workflow_webhook, name="github_workflow_webhook"),
     path("version/", version_view, name="version"),
     path("", dashboard_home, name="dashboard"),
 

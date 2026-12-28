@@ -337,6 +337,11 @@ class ImageUpdateTests(SimpleTestCase):
             vhost = {"container_name": "ASTRA", "content": "proxy_pass http://ASTRA:8000;"}
             with patch("dashboard.generator.HOST_OPT_DIR", Path(root)):
                 self.assertEqual(image_site(vhost)["ghcr_image"], image)
+                digest = "ghcr.io/seah78/astra@sha256:" + "b" * 64
+                (directory / ".adminnginx-image.json").write_text(json.dumps({
+                    "services": {"ASTRA": {"image": digest}},
+                }))
+                self.assertEqual(image_site(vhost)["ghcr_image"], digest)
 
     @patch.dict(os.environ, {"ADMINNGINX_GITHUB_TOKEN": "private-token"})
     @patch("dashboard.image_update.requests.get")

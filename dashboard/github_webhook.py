@@ -1,4 +1,4 @@
-"""Receive GitHub workflow notifications for the ASTRA deployment pilot."""
+"""Receive GitHub workflow notifications for configured sites."""
 import hmac
 import json
 import os
@@ -14,14 +14,22 @@ from .image_update import image_site, update_image_live
 from .operation_store import create_operation
 
 
-REPOSITORY = "seah78/astra"
-VHOST = "astra.seah.ovh.conf"
+SITES = {
+    "astra": ("seah78/astra", "astra.seah.ovh.conf", "ADMINNGINX_ASTRA_WEBHOOK_SECRET"),
+    "star-seah-tizen": (
+        "seah78/star-seah-tizen", "star-seah-tizen.com.conf",
+        "ADMINNGINX_STAR_SEAH_TIZEN_WEBHOOK_SECRET",
+    ),
+}
 
 
 @csrf_exempt
 @require_POST
-def github_workflow_webhook(request):
-    secret = os.environ.get("ADMINNGINX_ASTRA_WEBHOOK_SECRET")
+def github_workflow_webhook(request, site="astra"):
+    if site not in SITES:
+        return JsonResponse({"status": "disabled"}, status=404)
+    repository, filename, secret_name = SITES[site]
+    secret = os.environ.get(secret_name)
     if not secret:
         return JsonResponse({"status": "disabled"}, status=404)
 
@@ -41,7 +49,7 @@ def github_workflow_webhook(request):
         payload = json.loads(body)
         run = payload["workflow_run"]
         eligible = (
-            payload["repository"]["full_name"].lower() == REPOSITORY
+            payload["repository"]["full_name"].lower() == repository
             and payload["action"] == "completed"
             and run["conclusion"] == "success"
             and run["event"] == "push"
@@ -58,16 +66,16 @@ def github_workflow_webhook(request):
     if not isinstance(sha, str) or not re.fullmatch(r"[a-f0-9]{40}", sha):
         return JsonResponse({"status": "invalid_commit"}, status=400)
 
-    vhost = generator.get_vhost_detail(VHOST)
+    vhost = generator.get_vhost_detail(filename)
     data = image_site(vhost) if vhost else None
-    if not data or data["github_repo"] != REPOSITORY:
+    if not data or data["github_repo"] != repository:
         return JsonResponse({"status": "site_unavailable"}, status=409)
 
     operation_id = create_operation("update_image")
     threading.Thread(
         target=update_image_live,
-        args=(VHOST, operation_id),
-        kwargs={"expected_repository": REPOSITORY, "expected_sha": sha},
+        args=(filename, operation_id),
+        kwargs={"expected_repository": repository, "expected_sha": sha},
         daemon=True,
     ).start()
     return JsonResponse({"status": "accepted", "operation_id": operation_id}, status=202)

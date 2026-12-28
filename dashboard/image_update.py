@@ -32,11 +32,16 @@ def image_site(vhost):
         image = config["services"][name]["image"]
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    if not isinstance(image, str) or not re.fullmatch(
-        r"ghcr\.io/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9_.-]*:(?:sha-[a-f0-9]{40}|provision-[a-f0-9]{32})", image
-    ):
+    if not isinstance(image, str):
         return None
-    repository = image.removeprefix("ghcr.io/").split(":", 1)[0]
+    match = re.fullmatch(
+        r"ghcr\.io/([a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9_.-]*)"
+        r"(?::(?:sha-[a-f0-9]{40}|provision-[a-f0-9]{32})|@sha256:[a-f0-9]{64})",
+        image,
+    )
+    if not match:
+        return None
+    repository = match.group(1)
     if repository.split("/")[1] != name.lower():
         return None
     return {
